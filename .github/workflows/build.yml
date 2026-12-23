@@ -8,6 +8,8 @@ env:
   UPDATE: http://firmware-us.boox.com/42eda6fced07fc6aab09aa86a62f0bc2/update.upx
   MD5: 42eda6fced07fc6aab09aa86a62f0bc2
   PARTITIONS: system product system_ext vendor odm
+  # Preinstalled apps to leave out: BOOX's shop
+  REMOVE: /system/app/igetshop-release
   # Space for super on the tablet
   MAX_MIB: 3147
 
@@ -25,7 +27,7 @@ jobs:
     steps:
       - name: Tools
         run: |
-          dnf install -qy android-tools attr erofs-utils openssl rsync
+          dnf install -qy android-tools attr erofs-utils openssl rsync util-linux
           keys=8f092ad8908146360dec0a4385c29b98174acf5d
           curl -fsSLO https://raw.githubusercontent.com/Hagb/decryptBooxUpdateUpx/$keys/BooxKeys.csv
           curl -fsSL -o dumper.tar.gz https://github.com/ssut/payload-dumper-go/releases/download/2.1.0/payload-dumper-go_2.1.0_linux_arm64.tar.gz
@@ -48,21 +50,28 @@ jobs:
 
       - name: Convert to EROFS
         run: |
-          mkdir ext4 erofs
+          mkdir ext4 erofs upper work new
           for p in $PARTITIONS; do
             mount -o loop,ro,noload $p.img ext4
+            rsync -aX --exclude='*' ext4/ upper # the root folder's owner, mode and label
+            mount -t overlay -o lowerdir=ext4,upperdir=upper,workdir=work overlay new
+            [ $p != system ] || rm -r "new$REMOVE"
+            # Store identical files only once
+            hardlink -tX new
+
             # Only features that the tablet's erofs.ko (from Linux 5.10) can read
             mkfs.erofs --quiet -zlz4hc,level=12 -b4096 -C4096 --preserve-mtime -T1230768000 \
-              -U "$(blkid -o value -s UUID $p.img)" $p.erofs ext4
+              -U "$(blkid -o value -s UUID $p.img)" $p.erofs new
             [ "$(od -An -tu4 -j1104 -N4 $p.erofs | tr -d ' ')" = 1 ]
 
-            # Same files, owners, modes, times, SELinux labels and contents
+            # Same files, owners, modes, SELinux labels and contents as BOOX's
             mount -t erofs -o loop,ro $p.erofs erofs
-            rsync -naiHAXc --delete ext4/ erofs/ > $p.diff
+            rsync -nairlpgoDXc --delete --exclude="$REMOVE" ext4/ erofs/ > $p.diff
             [ ! -s $p.diff ] || { head -20 $p.diff; exit 1; }
             getfattr -n security.selinux erofs
-            umount erofs ext4
-            rm $p.img
+            umount erofs new ext4
+            rm -r $p.img upper work
+            mkdir upper work
           done
           ls -l *.erofs
 
