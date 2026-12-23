@@ -1,5 +1,5 @@
-# Repacks the Android system in BOOX's update as compressed EROFS images,
-# in one super partition image.
+# Repacks the Android system in BOOX's update as compressed EROFS images and
+# puts it in an image of LUN 4. fill.sh adds the tablet's own partitions.
 name: Build
 on: workflow_dispatch
 
@@ -10,14 +10,13 @@ env:
   PARTITIONS: system product system_ext vendor odm
   # Preinstalled apps to leave out: BOOX's shop
   REMOVE: /system/app/igetshop-release
-  # Space for super on the tablet
-  MAX_MIB: 3147
 
 jobs:
-  super:
+  lun4:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
-    permissions: {}
+    permissions:
+      contents: read
     container:
       image: fedora:45
       options: --privileged -v /dev:/dev
@@ -25,6 +24,7 @@ jobs:
       run:
         shell: bash
     steps:
+      - uses: actions/checkout@v7
       - name: Tools
         run: |
           dnf install -qy android-tools attr erofs-utils openssl rsync util-linux
@@ -45,7 +45,7 @@ jobs:
           IFS=, read -r _ _ key iv < <(grep ^NoteAir4C, BooxKeys.csv | tr -d '\r')
           openssl enc -d -aes-128-cfb -K "$key" -iv "$iv" -in update.upx -out update.zip
           rm update.upx
-          ./payload-dumper-go -p "${PARTITIONS// /,}" -o . update.zip
+          ./payload-dumper-go -p "${PARTITIONS// /,},dtbo,vbmeta_system" -o . update.zip
           rm update.zip
 
       - name: Convert to EROFS
@@ -75,28 +75,34 @@ jobs:
           done
           ls -l *.erofs
 
-      - name: Build super
+      - name: Build LUN 4
         run: |
-          mib=1048576 total=2
+          truncate -s 4G lun4.img
+          disk=$(losetup -b 4096 -f --show lun4.img)
+          sfdisk -q "$disk" < lun4.sfdisk
+          partx -u "$disk"
+          space=$(blockdev --getsize64 "${disk}p70")
+
           for p in $PARTITIONS; do
-            size=$(stat -c %s $p.erofs)
-            total=$((total + (size + mib - 1) / mib))
-            args+=(--partition ${p}_a:readonly:$size:qti_dynamic_partitions_a --image ${p}_a=$p.erofs)
+            args+=(--partition ${p}_a:readonly:$(stat -c %s $p.erofs):qti_dynamic_partitions_a --image ${p}_a=$p.erofs)
           done
-          echo "super: $total MiB, space on the tablet: $MAX_MIB MiB" | tee -a "$GITHUB_STEP_SUMMARY"
-          [ $total -le $MAX_MIB ]
           lpmake --metadata-size 65536 --super-name super --metadata-slots 3 --virtual-ab \
-            --alignment $mib --device-size $((total * mib)) \
-            --group qti_dynamic_partitions_a:$(((total - 1) * mib)) "${args[@]}" --output super.img
-          lpdump super.img | tee super.txt
-          sha256sum super.img | tee SHA256SUMS
+            --alignment 1048576 --device-size $space \
+            --group qti_dynamic_partitions_a:$((space - 1048576)) "${args[@]}" --output super.img
+          lpdump super.img
+
+          dd if=super.img of="${disk}p70" bs=1M conv=sparse
+          dd if=dtbo.img of="${disk}p18" bs=1M count=1
+          dd if=vbmeta_system.img of="${disk}p16" bs=4K
+          cmp super.img "${disk}p70"
+          losetup -d "$disk"
+          sha256sum lun4.img | tee SHA256SUMS
 
       - uses: actions/upload-artifact@v7
         with:
-          name: super
+          name: lun4
           path: |
-            super.img
-            super.txt
+            lun4.img
             SHA256SUMS
           retention-days: 3
           compression-level: 1
