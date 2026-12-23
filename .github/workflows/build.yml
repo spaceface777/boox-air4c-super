@@ -8,8 +8,6 @@ env:
   UPDATE: http://firmware-us.boox.com/42eda6fced07fc6aab09aa86a62f0bc2/update.upx
   MD5: 42eda6fced07fc6aab09aa86a62f0bc2
   PARTITIONS: system product system_ext vendor odm
-  # Preinstalled apps to leave out: BOOX's shop
-  REMOVE: /system/app/igetshop-release
 
 jobs:
   lun4:
@@ -55,7 +53,6 @@ jobs:
             mount -o loop,ro,noload $p.img ext4
             rsync -aX --exclude='*' ext4/ upper # the root folder's owner, mode and label
             mount -t overlay -o lowerdir=ext4,upperdir=upper,workdir=work overlay new
-            [ $p != system ] || rm -r "new$REMOVE"
             # Store identical files only once
             hardlink -tX new
 
@@ -66,7 +63,7 @@ jobs:
 
             # Same files, owners, modes, SELinux labels and contents as BOOX's
             mount -t erofs -o loop,ro $p.erofs erofs
-            rsync -nairlpgoDXc --delete --exclude="$REMOVE" ext4/ erofs/ > $p.diff
+            rsync -nairlpgoDXc --delete ext4/ erofs/ > $p.diff
             [ ! -s $p.diff ] || { head -20 $p.diff; exit 1; }
             getfattr -n security.selinux erofs
             umount erofs new ext4
