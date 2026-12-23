@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Tools
         run: |
-          dnf install -qy android-tools attr erofs-utils openssl rsync util-linux
+          dnf install -qy android-tools attr diffutils erofs-utils openssl rsync util-linux
           keys=8f092ad8908146360dec0a4385c29b98174acf5d
           curl -fsSLO https://raw.githubusercontent.com/Hagb/decryptBooxUpdateUpx/$keys/BooxKeys.csv
           curl -fsSL -o dumper.tar.gz https://github.com/ssut/payload-dumper-go/releases/download/2.1.0/payload-dumper-go_2.1.0_linux_arm64.tar.gz
@@ -78,10 +78,8 @@ jobs:
       - name: Build LUN 4
         run: |
           truncate -s 4G lun4.img
-          disk=$(losetup -b 4096 -f --show lun4.img)
-          sfdisk -q "$disk" < lun4.sfdisk
-          partx -u "$disk"
-          space=$(blockdev --getsize64 "${disk}p70")
+          sfdisk -q --sector-size 4096 lun4.img < lun4.sfdisk
+          space=$((4096 * $(sed -nE 's/.* size=([0-9]+),.*"super"$/\1/p' lun4.sfdisk)))
 
           for p in $PARTITIONS; do
             args+=(--partition ${p}_a:readonly:$(stat -c %s $p.erofs):qti_dynamic_partitions_a --image ${p}_a=$p.erofs)
@@ -91,11 +89,16 @@ jobs:
             --group qti_dynamic_partitions_a:$((space - 1048576)) "${args[@]}" --output super.img
           lpdump super.img
 
-          dd if=super.img of="${disk}p70" bs=1M conv=sparse
-          dd if=dtbo.img of="${disk}p18" bs=1M count=1
-          dd if=vbmeta_system.img of="${disk}p16" bs=4K
-          cmp super.img "${disk}p70"
-          losetup -d "$disk"
+          put() { # put FILE NAME: write it to that partition
+            read -r _ _ _ start _ size _ < <(tr '=,' '  ' < lun4.sfdisk | grep "\"$2\"")
+            [ "$(stat -c %s "$1")" -le $((size * 4096)) ]
+            dd if="$1" of=lun4.img bs=4K seek="$start" conv=sparse,notrunc
+            cmp -n "$(stat -c %s "$1")" "$1" lun4.img 0 $((start * 4096))
+          }
+          put super.img super
+          put vbmeta_system.img vbmeta_system_a
+          truncate -s 1M dtbo.img # the rest is padding and an unused signature footer
+          put dtbo.img dtbo_a
           sha256sum lun4.img | tee SHA256SUMS
 
       - uses: actions/upload-artifact@v7
