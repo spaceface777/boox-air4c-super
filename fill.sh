@@ -35,6 +35,13 @@ for n in {1..61} {63..69}; do # 62 is only a marker, 70 is super
 		resize2fs "$tmp" $((size / 1024))K 2> /dev/null
 		truncate -s "$size" "$tmp"
 		;;
+	boot_b | recovery_b) # Older, larger images can have left data behind this one
+		end=4096
+		for field in 8 16 24 1632 1648; do # the sizes in its header
+			end=$((end + ($(od -An -tu4 -j$field -N4 "$tmp") + 4095) / 4096 * 4096))
+		done
+		truncate -s $end "$tmp"
+		;;
 	core_nhlos_?) # FAT: write the new number of 4 KiB sectors
 		printf "$(printf '\\x%02x' $((size >> 12 & 255)) $((size >> 20 & 255)))" |
 			dd of="$tmp" bs=1 seek=32 conv=notrunc status=none
